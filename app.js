@@ -234,6 +234,17 @@ function App(){
   const [augustaInput,setAugustaInput]=useState("");
   const [francoRankPicks,setFrancoRankPicks]=useState([]); // in-order hero picks for Franco's "Top 5" question
   const prEventRef=useRef(null);prEventRef.current=prEvent;
+  // ── DIRECTOR REPUTATION (General Public / Heroes favor, 0–100) + PR tabs + ad-unlock progress ──
+  const [publicFavor,setPublicFavor]=useState(FAVOR_START);
+  const [heroFavor,setHeroFavor]=useState(FAVOR_START);
+  const pubFavRef=useRef(FAVOR_START);pubFavRef.current=publicFavor;
+  const heroFavRef=useRef(FAVOR_START);heroFavRef.current=heroFavor;
+  const lastPubTierRef=useRef("Average");
+  const [prTab,setPrTab]=useState("inbox");
+  const [adProg,setAdProg]=useState(loadAdProgress);   // {heroTitle: flips 0..3}
+  const [adPending,setAdPending]=useState(loadAdPending); // heroes unlocked for the NEXT run
+  const tutorialActiveRef=useRef(false);tutorialActiveRef.current=tutorialActive;
+  const ageModeRef=useRef(ageMode);ageModeRef.current=ageMode;
   const prQueueRef=useRef([]); // Normal-priority FIFO queue: {kind:"augusta",outcome,threatName} — waits for the current PR event to resolve, and for Augusta's own cooldown, before showing
   const prUrgentQueueRef=useRef([]); // Urgent-priority FIFO queue: {kind:"nichols30"|"johnsave"|"suicide"|"george_prospect",...} — preempts an interruptible PR event on screen (tip/augusta/franco) and always drains before the normal queue
   const lastPressTickRef=useRef(0); // Franco's own 5-minute cooldown (independent of Augusta's)
@@ -440,7 +451,7 @@ function App(){
     const nh=[...hotUnlocked,title];
     saveAndUpdateHotUnlocked(nh);
     // If a game is already in progress, unlock the hero live too
-    setHeroes(prev=>prev.map(h=>h.title===title&&h.hotLocked?{...h,status:"ready",gameLocked:false}:h));
+    setHeroes(prev=>prev.map(h=>h.title===title&&(h.hotLocked||h.gameLocked)&&h.status==="gameLocked"?{...h,status:"ready",gameLocked:false}:h));
     if(HOT_LOCK_TITLES.every(t=>nh.includes(t)))unlockAchievement("new_beginnings");
   }
   function setTeamName(name){saveAndUpdateTeam({...team,name});}
@@ -603,11 +614,45 @@ function App(){
     setPrEvent(null);
   }
 
+  // ── DIRECTOR REPUTATION helpers ──
+  function changeFavor(dp,dh){
+    const np=clampFavor(pubFavRef.current+dp),nh=clampFavor(heroFavRef.current+dh);
+    pubFavRef.current=np;heroFavRef.current=nh;setPublicFavor(np);setHeroFavor(nh);
+  }
+  function handleRepAnswer(i){
+    const ev=prEventRef.current;
+    if(!ev||ev.type!=="augusta"||ev.promptKind!=="rep")return;
+    if(i<0){
+      changeFavor(-NO_COMMENT_PENALTY,-NO_COMMENT_PENALTY);
+      pushHeadline(AUGUSTA_NO_COMMENT_HEADLINE);
+      setLog("📰 Augusta Spin: No comment. Public and Hero favor both dropped.");
+    } else {
+      const a=ev.answers[i];
+      changeFavor(a.pub,a.hero);
+      const f=n=>n>0?`+${n}`:`${n}`;
+      setLog(`📰 Augusta Spin: "${a.label}" — Public ${f(a.pub)}, Heroes ${f(a.hero)}.`);
+    }
+    setPrEvent(null);
+  }
+  function handleRecruit(title){
+    const price=recruitPrice(title,heroFavRef.current);
+    if(scoreRef.current<price)return;
+    setScore(s=>s-price);
+    setHeroes(prev=>prev.map(h=>h.title===title&&h.status==="gameLocked"?{...h,status:"ready",gameLocked:false}:h));
+    setLog(`✓ ${title} recruited for ${price} pts — available for the rest of this run.`);
+  }
+  function flipAd(title){
+    if(adPending.includes(title))return;
+    const n=Math.min(AD_WATCHES_REQUIRED,(adProg[title]||0)+1);
+    const np={...adProg,[title]:n};setAdProg(np);saveAdProgress(np);
+    const pd=[...adPending,title];setAdPending(pd);saveAdPending(pd);
+    setShopMsg(n>=AD_WATCHES_REQUIRED?`✓ ${title} is unlocked for your next game — and now waiting in Heroes of Tomorrow for a permanent spot!`:`✓ ${title} unlocked for your next game (${n}/${AD_WATCHES_REQUIRED} ads).`);
+  }
   // ── AUGUSTA SPIN: Face the Press ──
   function handleAugustaSubmit(){
     const ev=prEventRef.current;
     const text=augustaInput.trim().slice(0,100);
-    if(!ev||ev.type!=="augusta"||!text)return;
+    if(!ev||ev.type!=="augusta"||ev.promptKind==="rep"||!text)return;
     const pool=ev.outcome==="win"?AUGUSTA_WIN_TEMPLATES:AUGUSTA_LOSS_TEMPLATES;
     const tmpl=pool[Math.floor(Math.random()*pool.length)];
     pushHeadline(`[Augusta Spin] ${tmpl(text,directorName)}`);
@@ -629,7 +674,7 @@ function App(){
   }
   function pushHeadline(msg){
     lastHeadlineTick.current=tick.current;
-    tickerQueue.current.push(msg);
+    tickerQueue.current.push(applyEraTags(msg,tutorialActiveRef.current?"modern":ageModeRef.current));
     if(!tickerBusy.current){
       tickerBusy.current=true;
       const advance=()=>{
@@ -681,15 +726,17 @@ function App(){
   }
   // forceEra lets callers (like the tutorial, which is written around Modern-age
   // characters) opt out of whatever era is set on the home screen dial.
-  function buildInitHeroes(forceEra){
+  function buildInitHeroes(forceEra,applyAdUnlocks){
     const era=forceEra||ageMode;
     const base=eraHeroPool(era).map(h=>{
       const isShopLocked=h.shopLocked&&!ownedShop.includes(h.title);
       const isHotLocked=h.hotLocked&&!hotUnlocked.includes(h.title);
-      const isGameLocked=h.gameLocked||isHotLocked;
+      // Gameplay-unlockable heroes can also be opened by a permanent unlock (3 ad watches → Heroes of Tomorrow) or a one-run ad unlock.
+      const adOpen=!!applyAdUnlocks&&era==="modern"&&h.gameLocked&&!h.hotLocked&&(hotUnlocked.includes(h.title)||adPending.includes(h.title));
+      const isGameLocked=(h.gameLocked&&!adOpen)||isHotLocked;
       const status=isShopLocked?"shopLocked":isGameLocked?"gameLocked":"ready";
       const{maxHP}=effStats({...h,status:"ready"},{},{});
-      return{...h,currentHP:maxHP,status,regenTimer:0,xp:0,levelUpFlash:false,speechBubble:null,romancePartner:null};
+      return{...h,currentHP:maxHP,status,regenTimer:0,xp:0,levelUpFlash:false,speechBubble:null,romancePartner:null,...(adOpen?{gameLocked:false}:{})};
     });
     // Silphana's redemption is a one-time story arc, not a per-run John dice roll — once
     // completed via Heroes of Tomorrow she's a permanent hero on every future roster.
@@ -710,8 +757,10 @@ function App(){
     const n=directorName||nameInput.trim();
     if(!n)return;
     setDirectorName(n);
-    const ih=buildInitHeroes();
+    const ih=buildInitHeroes(undefined,true);
     setHeroes(ih);
+    // One-run ad unlocks are consumed once a Modern run actually starts.
+    if(ageMode==="modern"&&adPending.length){setAdPending([]);saveAdPending([]);}
     const ownedVillainTitles=SHOP_VILLAIN_TITLES.filter(t=>ownedShop.includes("v_"+t));
     const silphanaDone=ageMode==="modern"&&hotUnlocked.includes("Silphana");
     const baseVillains=eraVillainPool().filter(v=>(!v.shopVillain||ownedVillainTitles.includes(v.title))&&!(v.title==="Silphana"&&silphanaDone));
@@ -733,6 +782,7 @@ function App(){
     setThreatPanelOpen(true);
     setMapZoom(1);setMapPan({x:0,y:0});
     setPrEvent(null);setAugustaInput("");setBondPick([]);setFrancoRankPicks([]);
+    setPublicFavor(FAVOR_START);setHeroFavor(FAVOR_START);pubFavRef.current=FAVOR_START;heroFavRef.current=FAVOR_START;lastPubTierRef.current="Average";setPrTab("inbox");
     prQueueRef.current=[];prUrgentQueueRef.current=[];lastPressTickRef.current=0;lastAugustaTickRef.current=0;warned30Ref.current=new Set();
     setWinTier(tier);setLog(`Welcome, Director ${n}. WSPA Command online.`);setLogTime("00:00");
     tick.current=0;
@@ -770,6 +820,7 @@ function App(){
     setHeroPanelOpen(true);setThreatPanelOpen(true);
     setMapZoom(1);setMapPan({x:0,y:0});
     setPrEvent(null);setAugustaInput("");setBondPick([]);setFrancoRankPicks([]);
+    setPublicFavor(FAVOR_START);setHeroFavor(FAVOR_START);pubFavRef.current=FAVOR_START;heroFavRef.current=FAVOR_START;lastPubTierRef.current="Average";setPrTab("inbox");
     prQueueRef.current=[];prUrgentQueueRef.current=[];lastPressTickRef.current=0;lastAugustaTickRef.current=0;warned30Ref.current=new Set();
     tick.current=0;setLogTime("00:00");
     setLog(`Welcome, Director ${n}. Deputy Director Nichols is walking you through the basics.`);
@@ -1118,15 +1169,21 @@ function App(){
             setPrEvent({type:"george_prospect",speaker:"nichols",
               text:"When you have time, check out our new prospect back at HQ!",firedAt:t});
           }
-        } else if(prQueueRef.current.length>0&&t-lastAugustaTickRef.current>=180){
+        } else if(prQueueRef.current.length>0&&(t-lastAugustaTickRef.current>=180||prQueueRef.current[0].criticalLoss)){
           // Normal lane: Augusta only fires once her own 3-minute cooldown has elapsed.
           // If she's still cooling down, we fall through to Franco's cadence / tips below instead
           // of blocking on her — she just keeps waiting at the front of this queue.
           const item=prQueueRef.current.shift();
           lastAugustaTickRef.current=t;
-          setPrEvent({type:"augusta",speaker:"augusta",outcome:item.outcome,threatName:item.threatName,
-            text:`Director ${directorName}, what do you have to say about your ${item.outcome==="win"?"win":"loss"} against ${item.threatName}?`,
-            deadlineTick:t+120});
+          const pr=pickAugustaPrompt(item.failed?"loss":"win",{priority:item.priority},hRef.current,item.deployedIds,ageModeRef.current);
+          if(pr.kind==="rep"){
+            setPrEvent({type:"augusta",promptKind:"rep",speaker:"augusta",outcome:item.outcome,threatName:item.threatName,
+              text:pr.text,answers:pr.answers,deadlineTick:t+AUGUSTA_REP_SECONDS});
+          } else {
+            setPrEvent({type:"augusta",promptKind:"press",speaker:"augusta",outcome:item.outcome,threatName:item.threatName,
+              text:`Director ${directorName}, what do you have to say about your ${item.outcome==="win"?"win":"loss"} against ${item.threatName}?`,
+              deadlineTick:t+AUGUSTA_PRESS_SECONDS});
+          }
         } else if(prQueueRef.current.length===0&&t-lastAugustaTickRef.current>=180&&Math.random()<0.06){
           // No win/loss queued up — Augusta still has her own multiple-choice Q&A on the same 3-minute cooldown.
           lastAugustaTickRef.current=t;
@@ -1140,6 +1197,7 @@ function App(){
         }
       } else if(prEventRef.current.type==="augusta"&&t>=prEventRef.current.deadlineTick){
         pushHeadline(AUGUSTA_NO_COMMENT_HEADLINE);
+        if(prEventRef.current.promptKind==="rep")changeFavor(-NO_COMMENT_PENALTY,-NO_COMMENT_PENALTY);
         setPrEvent(null);setAugustaInput("");
       } else if(["tip","nichols30","johnsave","suicide"].includes(prEventRef.current.type)&&t-(prEventRef.current.firedAt||t)>=8){
         setPrEvent(null);
@@ -1199,7 +1257,19 @@ function App(){
         if(randH)idle=idle.replace(/\bX\b/g,randH.title);
         if(randV)idle=idle.replace(/\bY\b/g,randV.title);
         const src=NEWS_SOURCES[Math.floor(Math.random()*NEWS_SOURCES.length)];
-        pushHeadline(`[${src}] ${idle}`);
+        const favH=(Math.random()<0.5&&!tutorialActiveRef.current)?pickFavorHeadline(pubFavRef.current,hRef.current.filter(h=>!["gameLocked","shopLocked","kia"].includes(h.status)).map(h=>h.title)):null;
+        pushHeadline(favH||`[${src}] ${idle}`);
+      }
+      // Public favor sliding into Subpar/Abysmal triggers a headline right away.
+      {
+        const lbl=publicFavorTier(pubFavRef.current).label;
+        if(lbl!==lastPubTierRef.current){
+          lastPubTierRef.current=lbl;
+          if(!tutorialActiveRef.current&&(lbl==="Subpar"||lbl==="Abysmal")){
+            const fh=pickFavorHeadline(pubFavRef.current,hRef.current.filter(h=>!["gameLocked","shopLocked","kia"].includes(h.status)).map(h=>h.title));
+            if(fh)pushHeadline(fh);
+          }
+        }
       }
     },1000);
     return()=>clearInterval(iv);
@@ -1338,6 +1408,16 @@ function App(){
       const pts=outcome!=="failure"?(outcome==="success"?threat.reward:Math.floor(threat.reward/2)):0;
       // XP is divided among the team when more than 5 heroes are deployed (score is unaffected)
       const xpEach=assigned.length>5?pts/assigned.length:pts;
+      // Reputation: favor tiers scale awarded score (never XP); the mission itself then moves the meters.
+      const favorActive=!threat.tutorialGuaranteed&&!tutorialActiveRef.current;
+      const favMult=favorActive?favorPointsMultiplier(pubFavRef.current,heroFavRef.current):1;
+      const ptsAwarded=Math.round(pts*favMult);
+      let favorLine="";
+      if(favorActive){
+        const d=outcome==="success"?missionFavorDelta(threat.priority,"success"):outcome==="failure"?missionFavorDelta(threat.priority,"failure"):0;
+        if(d!==0){changeFavor(d,d);favorLine=`Reputation ${d>0?"+":""}${d} (Public & Heroes)`;}
+        if(favMult!==1)favorLine+=`${favorLine?" · ":""}Favor bonus: ${pts} → ${ptsAwarded} pts (×${favMult.toFixed(2)})`;
+      }
       const allSnap=hRef.current;
       let johnShouldTurn=false;
       const veteranEvents=[];
@@ -1616,14 +1696,16 @@ function App(){
           queueUrgentPr({kind:"george_prospect"});
         }
         setThreats(prev=>prev.filter(t=>t.id!==threat.id));
-        setScore(s=>s+pts);
+        setScore(s=>s+ptsAwarded);
       }
       setDepMap(prev=>{const n={...prev};delete n[threat.id];return n;});
       // ── FACE THE PRESS: a clear win or loss against a high-priority threat or supervillain queues Augusta ──
       if((threat.priority==="red"||threat.priority==="purple"||threat.villainId)&&!threat.tutorialGuaranteed){
-        prQueueRef.current.push({kind:"augusta",outcome:outcome==="success"?"win":"loss",threatName:threat.name});
+        const failed=outcome==="failure";
+        prQueueRef.current.push({kind:"augusta",outcome:outcome==="success"?"win":"loss",threatName:threat.name,priority:threat.priority,failed,
+          criticalLoss:failed&&(threat.priority==="red"||threat.priority==="purple"),deployedIds:assigned.map(h=>h.id)});
       }
-      setModal({threat,heroes:assigned,outcome,narration,damages,anyKIA,turnedVillain,redeemedVillains,levelUps,xpEarned:Math.round(xpEach*10)/10,newRomMsg,newDisMsg,unlockMsg});
+      setModal({threat,heroes:assigned,outcome,narration,damages,anyKIA,turnedVillain,redeemedVillains,levelUps,xpEarned:Math.round(xpEach*10)/10,newRomMsg,newDisMsg,unlockMsg,favorLine});
       setLog(`Debrief: ${threat.name} — ${outcome.toUpperCase()}${anyKIA?" ⚠ HERO LOST":""}${turnedVillain?` 🔴 ${turnedVillain.title} ROGUE`:""}${levelUps.length?" ⭐ LVL UP":""}${newRomMsg?" 💕":""}`);
       // ── Generate news headline ──
       {
@@ -1985,6 +2067,22 @@ function App(){
     ),
     React.createElement("div",{className:"full-panel-body"},
       React.createElement("div",{style:{fontSize:12,color:"var(--text3)",marginBottom:12}},`Purchase locked heroes for ${SHOP_PRICE} points each. Purchased heroes are unlocked in all future games.`),
+      (()=>{
+        const adHeroes=getRecruitableHeroes().filter(h=>!hotUnlocked.includes(h.title));
+        if(!adHeroes.length)return null;
+        return React.createElement("div",{className:"ad-section"},
+          React.createElement("div",{style:{fontFamily:"var(--font-head)",fontSize:12,color:"var(--gold)",letterSpacing:2,marginBottom:4}},"📺 UNLOCK BY WATCHING AN AD"),
+          React.createElement("div",{style:{fontSize:11,color:"var(--text3)",marginBottom:8}},`Each ad unlocks the hero for your next game only. After ${AD_WATCHES_REQUIRED} ads, they can join permanently through Heroes of Tomorrow.`),
+          adHeroes.map(h=>{
+            const n=adProg[h.title]||0;const pending=adPending.includes(h.title);
+            return React.createElement("div",{key:h.title,className:"ad-row"},
+              React.createElement("div",{style:{flex:1,fontSize:12}},h.title),
+              React.createElement("div",{className:"ad-pips"},Array.from({length:AD_WATCHES_REQUIRED}).map((_,i)=>React.createElement("div",{key:i,className:"ad-pip"+(i<n?" on":"")}))),
+              React.createElement("button",{className:"shop-buy-btn",style:{width:"auto",padding:"4px 10px"},disabled:pending,onClick:()=>flipAd(h.title)},pending?"✓ READY NEXT GAME":"WATCH AD")
+            );
+          })
+        );
+      })(),
       React.createElement("div",{className:"shop-grid"},
         SHOP_LOCK_TITLES.map(title=>{
           const hdef=ALL_HERO_DEFS.find(h=>h.title===title);
@@ -2164,7 +2262,7 @@ function App(){
       {speaker:"silphana",text:"Nice. It's a date then..."}
     ];
     const silphanaShowing=silphanaProspectReady&&!hotUnlocked.includes("Silphana");
-    const candidates=HOT_LOCK_TITLES.map(t=>ALL_HERO_DEFS.find(h=>h.title===t)).filter(Boolean);
+    const candidates=[...HOT_LOCK_TITLES,...getRecruitableHeroes().map(h=>h.title).filter(t=>(adProg[t]||0)>=AD_WATCHES_REQUIRED)].map(t=>ALL_HERO_DEFS.find(h=>h.title===t)).filter(Boolean);
     const remaining=candidates.filter(h=>!hotUnlocked.includes(h.title));
     const monologues={
       "Captain Shamrock":"Hi, I'm Amos. I'm the third Captain Shamrock. I may not be as big as my mentor, but everyone gets home on my watch. I don't need to save the world to make a difference. I've got what it takes, let's do this together.",
@@ -2198,7 +2296,7 @@ function App(){
           React.createElement("div",{className:"tutorial-text"},
             allDone?"We're looking for more prospects, Director.":
             isSilphana?(curStep?curStep.text:""):
-            picked?monologues[picked.title]:
+            picked?(monologues[picked.title]||AD_UNLOCK_LINE):
             "Hey Director. These are the heroes that the analysts believe will inspire the next generation. Which do you want to chat with first?"
           ),
           isSilphana&&silphanaStep<SILPHANA_STEPS.length&&React.createElement("button",{className:"tutorial-btn",onClick:()=>setSilphanaStep(s=>s+1)},"CONTINUE ▶"),
@@ -2708,8 +2806,8 @@ function App(){
         )
       ),
       // ── PUBLIC RELATIONS: full-width row along the bottom of the app ──
-      React.createElement("div",{className:"pr-section"+tSec("pr")},
-        (tutorialActive&&tutorialStep&&getTutorialDialogue())?(()=>{
+      (tutorialActive&&tutorialStep&&getTutorialDialogue())?React.createElement("div",{className:"pr-section"+tSec("pr")},
+        (()=>{
           const dlg=getTutorialDialogue();
           const speaker=TUTORIAL_CHARACTERS[dlg.speaker];
           return React.createElement(React.Fragment,null,
@@ -2728,46 +2826,13 @@ function App(){
               )
             )
           );
-        })():
-        prEvent?(()=>{
-          const spk=prEvent.speaker==="nichols"?TUTORIAL_CHARACTERS.nichols:
-                     prEvent.speaker==="cassonik"?TUTORIAL_CHARACTERS.cassonik:
-                     prEvent.speaker==="franco"?{name:"Franco",portrait:"portraits/Franco.jpg"}:
-                     {name:"Augusta Spin",portrait:"portraits/Augusta.jpg"};
-          return React.createElement(React.Fragment,null,
-            React.createElement("div",{className:"pr-portrait"},
-              React.createElement("img",{src:spk.portrait,alt:spk.name,onError:e=>{e.target.style.display="none";}})
-            ),
-            React.createElement("div",{className:"pr-content"},
-              React.createElement("div",{className:"pr-speaker-name"},spk.name),
-              React.createElement("div",{className:"pr-commentary"},prEvent.text),
-              React.createElement("div",{className:"pr-controls"},
-                prEvent.type==="franco"&&prEvent.francoType==="top5"?
-                  React.createElement(React.Fragment,null,
-                    React.createElement("div",{className:"pr-timer-note"},
-                      francoRankPicks.length?`Picked: ${francoRankPicks.map((p,i)=>`${i+1}. ${p}`).join(" · ")}`:"Pick your top 5, in order."),
-                    prEvent.options.filter(o=>!francoRankPicks.includes(o)).map((opt,i)=>
-                      React.createElement("button",{key:i,className:"pr-option-btn",onClick:()=>handleFrancoTop5Pick(opt)},opt)),
-                    francoRankPicks.length>=5?React.createElement("button",{className:"pr-option-btn purple",onClick:handleFrancoTop5Submit},"SUBMIT ▶"):null
-                  )
-                :prEvent.type==="franco"?
-                  prEvent.options.map((opt,i)=>React.createElement("button",{key:i,className:"pr-option-btn",onClick:()=>handleFrancoChoice(opt)},opt))
-                :prEvent.type==="augusta_mc"?
-                  prEvent.options.map((opt,i)=>React.createElement("button",{key:i,className:"pr-option-btn",onClick:()=>handleAugustaMCChoice(opt)},opt))
-                :prEvent.type==="augusta"?
-                  React.createElement(React.Fragment,null,
-                    React.createElement("input",{className:"pr-text-input",maxLength:100,placeholder:"Type your response... (100 chars)",value:augustaInput,
-                      onChange:e=>setAugustaInput(e.target.value),
-                      onKeyDown:e=>{if(e.key==="Enter")handleAugustaSubmit();}}),
-                    React.createElement("button",{className:"pr-option-btn",disabled:!augustaInput.trim(),onClick:handleAugustaSubmit},"SUBMIT ▶"),
-                    React.createElement("div",{className:"pr-timer-note"},`${Math.max(0,prEvent.deadlineTick-tick.current)}s to respond · +20 pts`)
-                  )
-                :React.createElement("button",{className:"pr-option-btn",onClick:()=>setPrEvent(null)},"COPY THAT")
-              )
-            )
-          );
-        })():React.createElement("div",{className:"pr-idle"},"◈ PUBLIC RELATIONS — awaiting updates from the field.")
-      )
+        })()
+      ):React.createElement(PrPanel,{
+        spotlightClass:tSec("pr"),tab:prTab,onTab:setPrTab,prEvent,tick:tick.current,ageMode,
+        francoRankPicks,augustaInput,setAugustaInput,publicFavor,heroFavor,heroes,score,
+        onFrancoTop5Pick:handleFrancoTop5Pick,onFrancoTop5Submit:handleFrancoTop5Submit,onFrancoChoice:handleFrancoChoice,
+        onAugustaMCChoice:handleAugustaMCChoice,onRepAnswer:handleRepAnswer,onAugustaSubmit:handleAugustaSubmit,
+        onDismiss:()=>setPrEvent(null),onRecruit:handleRecruit})
     ),
     React.createElement("div",{className:"mission-log"},
       React.createElement("div",{className:"log-prefix"},"INTEL //"),
@@ -2859,6 +2924,7 @@ function App(){
         modal.newRomMsg&&React.createElement("div",{className:"modal-notice notice-pink"},modal.newRomMsg),
         modal.newDisMsg&&React.createElement("div",{className:"modal-notice notice-red"},modal.newDisMsg),
         modal.unlockMsg&&React.createElement("div",{className:"modal-notice notice-green"},`🔓 ${modal.unlockMsg}`),
+        modal.favorLine&&React.createElement("div",{className:"modal-notice"},`📊 ${modal.favorLine}`),
         modal.redeemedVillains?.length>0&&React.createElement("div",{className:"modal-notice notice-purple"},`✨ JOHN redeemed: ${modal.redeemedVillains.map(v=>v.title).join(" & ")}! They join the WSPA roster.`),
         modal.turnedVillain&&React.createElement("div",{className:"modal-notice notice-orange"},`🔴 ${modal.turnedVillain.title} survived and went ROGUE. They are now a WSPA threat.`),
         modal.anyKIA&&!modal.turnedVillain&&React.createElement("div",{className:"modal-notice notice-red"},"⚠ HERO LOST IN ACTION. They will not be returning, Director."),
