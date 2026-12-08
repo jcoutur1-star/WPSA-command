@@ -281,6 +281,8 @@ function App(){
 
   const tick=useRef(0);
   const lastHeadlineTick=useRef(0); // tracks last tick a headline was pushed
+  const runIdRef=useRef(0);          // bumps when a run ends/starts so stale mission timers are ignored
+  const lastRecordedRef=useRef(null); // last high-score entry saved for this run (avoids duplicate leaderboard rows)
   const hRef=useRef(heroes);hRef.current=heroes;
   const vRef=useRef(villains);vRef.current=villains;
   const tRef=useRef(threats);tRef.current=threats;
@@ -322,6 +324,24 @@ function App(){
     });
   }
   function saveAndUpdateTeam(t){setTeam(t);saveTeam(t);}
+  // Saves this run's score to the leaderboard, replacing any earlier entry from the same run.
+  function recordRun(points){
+    recordHighScore(directorName,points,lastRecordedRef.current);
+    lastRecordedRef.current={name:(directorName||"DIRECTOR").toUpperCase().slice(0,14),points:Math.max(0,Math.floor(points||0))};
+    setHighScores(loadHighScores());
+  }
+  // Shop → Reset Game: back to a brand-new save (points, wins, and every lock/unlock state).
+  function resetGame(){
+    if(!confirm("Reset Game?\n\nThis permanently sets your bank to 0 and clears all wins, high scores, achievements, endings, codex unlocks, shop purchases, Heroes of Tomorrow recruits, and the Silphana story progress. All heroes and villains return to their original locked state.\n\nThis cannot be undone."))return;
+    resetAllProgress();
+    setBank(0);setOwnedShop([]);setCodexUnlocked([]);setHotUnlocked([]);
+    setAchievements([]);achievementsRef.current=[];
+    setEndings([]);endingsRef.current=[];
+    setAerosSent(false);setSilphanaProspectReady(false);setSilphanaStep(0);setHotPickedHero(null);
+    setAdProg({});setAdPending([]);setHighScores([]);
+    lastRecordedRef.current=null;
+    setShopMsg("✓ Game reset. You're starting fresh, Director.");
+  }
 
   // ─── COVERT OPERATIONS ──────────────────────────────────────────────────
   function initCovOps(){
@@ -754,9 +774,11 @@ function App(){
   }
 
   function startGame(tier=0){
-    const n=directorName||nameInput.trim();
+    // Whatever is currently typed in the name box wins; fall back to the last-used name.
+    const n=nameInput.trim()||directorName;
     if(!n)return;
     setDirectorName(n);
+    runIdRef.current++;lastRecordedRef.current=null;lastHeadlineTick.current=0;tickerQueue.current=[];
     const ih=buildInitHeroes(undefined,true);
     setHeroes(ih);
     // One-run ad unlocks are consumed once a Modern run actually starts.
@@ -793,7 +815,8 @@ function App(){
     // Players keep whatever points they've earned this run, win or lose.
     if(keepScore&&score>0){const nb=bank+score;saveAndUpdateBank(nb);}
     // An early exit is still a run — record it so players have a personal best to chase, even mid-game.
-    if(score>0){recordHighScore(directorName,score);setHighScores(loadHighScores());}
+    if(score>0)recordRun(score);
+    runIdRef.current++;
     setScreen("menu");setGameOver(null);
   }
 
@@ -805,8 +828,9 @@ function App(){
 
   // ─── TUTORIAL FLOW ─────────────────────────────────────────────────────
   function startTutorial(){
-    const n=directorName||nameInput.trim()||"Director";
+    const n=nameInput.trim()||directorName||"Director";
     setDirectorName(n);
+    runIdRef.current++;lastHeadlineTick.current=0;tickerQueue.current=[];
     const ih=buildInitHeroes("modern"); // tutorial is always Modern age, regardless of the Director Era dial
     setHeroes(ih);
     setVillains(VILLAIN_DEFS.filter(v=>!(v.title==="Silphana"&&hotUnlocked.includes("Silphana"))).map(v=>({...v,defeated:false,redeemed:false})));
@@ -907,10 +931,11 @@ function App(){
 
   function handleWin(){
     unlockAchievement(TIER_ACHIEVEMENTS[winTierRef.current]);
-    recordHighScore(directorName,scoreRef.current);setHighScores(loadHighScores());
+    recordRun(scoreRef.current);
     // ── Endings: victory conditions (more than one can unlock on the same win) ──
     if(hotUnlockedRef.current.includes("Silphana"))unlockEnding("good_ending");
-    const isAlive=h=>h&&h.status!=="kia"&&h.status!=="rogue";
+    // Locked heroes (never recruited) must not count as "alive" for the Next Generation ending.
+    const isAlive=h=>h&&!["kia","rogue","gameLocked","shopLocked"].includes(h.status);
     const heroesNow=hRef.current;
     const shamrock=heroesNow.find(h=>h.title==="Captain Shamrock");
     const sakura=heroesNow.find(h=>h.title==="The Dragon of the Daimyo"); // Sakura Kitsune
@@ -1084,7 +1109,8 @@ function App(){
           setHeroes(p=>p.map(h=>h.isJohn?{...h,speechBubble:"Seemed like you could use a little help!"}:h));
         }
         if(gameEnd){
-          recordHighScore(directorName,scoreRef.current);setHighScores(loadHighScores());
+          recordRun(scoreRef.current);
+          runIdRef.current++; // any missions still in flight are void once the game is lost
           if(gameEnd.isRogueCouncil)unlockEnding("civil_war");
           else if(gameEnd.villainId!=null)unlockEnding("acts_of_evil");
           else unlockEnding("times_up");
@@ -1300,7 +1326,9 @@ function App(){
     setDepMap(prev=>({...prev,[threat.id]:picked}));
     setLog(`⚡ ${assigned.map(h=>h.title).join(" & ")} deployed to ${threat.loc}...`);
 
+    const myRun=runIdRef.current;
     setTimeout(async()=>{
+      if(runIdRef.current!==myRun)return;
       let outcome=rollMission(assigned,threat,romRef.current,disRef.current);
       // ── Dr. Destruction special: if this IS Dr. Destruction's threat and outcome is failure,
       // he stopped himself — award a success instead ──
@@ -1808,9 +1836,9 @@ function App(){
     React.createElement("div",{className:"menu-pts"},`BANK: ${bank} PTS`),
     React.createElement("div",{style:{textAlign:"center",marginTop:4}},
       React.createElement("div",{style:{fontSize:10,color:"var(--text3)",marginBottom:4}},"ENTER YOUR NAME, DIRECTOR"),
-      React.createElement("input",{className:"menu-input",value:nameInput,onChange:e=>setNameInput(e.target.value),onKeyDown:e=>e.key==="Enter"&&nameInput.trim()&&startGame(),placeholder:"Director Name...",autoFocus:true})
+      React.createElement("input",{className:"menu-input",value:nameInput,onChange:e=>setNameInput(e.target.value),onKeyDown:e=>e.key==="Enter"&&(nameInput.trim()||directorName)&&startGame(),placeholder:"Director Name...",autoFocus:true})
     ),
-    React.createElement("button",{className:"mbtn",onClick:()=>startGame(),disabled:!nameInput.trim()},"▶ BEGIN COMMAND"),
+    React.createElement("button",{className:"mbtn",onClick:()=>startGame(),disabled:!(nameInput.trim()||directorName)},"▶ BEGIN COMMAND"),
     React.createElement("button",{className:"mbtn tutorial-menu-btn",onClick:()=>startTutorial()},"◈ RUN 2 MINUTE TUTORIAL"),
     React.createElement("button",{className:"mbtn purple",onClick:()=>setScreen("hq")},"🖥 HEADQUARTERS"),
     shopMsg&&React.createElement("div",{style:{fontSize:9,color:"var(--green)",textAlign:"center",maxWidth:300}},shopMsg)
@@ -1835,7 +1863,7 @@ function App(){
         React.createElement("div",{className:"hq-title"},"◈ W.S.P.A. HEADQUARTERS — DIRECTOR TERMINAL ◈"),
         React.createElement("button",{className:"mbtn",style:{padding:"4px 12px"},onClick:()=>setScreen("menu")},"← BACK")
       ),
-      React.createElement("div",{className:"hq-subline"},`DIR. ${(directorName||"UNKNOWN").toUpperCase()} — AUTHENTICATED — BANK: ${bank} PTS`),
+      React.createElement("div",{className:"hq-subline"},`DIR. ${(nameInput.trim()||directorName||"UNKNOWN").toUpperCase()} — AUTHENTICATED — BANK: ${bank} PTS`),
       React.createElement("div",{className:"hq-filelist"},
         hqEntries.map(e=>React.createElement("div",{key:e.key,className:"hq-file-card",onClick:()=>setScreen(e.key)},
           React.createElement("div",{className:"hq-file-icon"},"▣"),
@@ -2062,10 +2090,12 @@ function App(){
       React.createElement("div",{className:"full-panel-title"},"🛒 HERO SHOP"),
       React.createElement("div",{style:{display:"flex",gap:8,alignItems:"center"}},
         React.createElement("div",{style:{fontFamily:"var(--font-head)",fontSize:11,color:"var(--gold)"}},"BANK: "+bank+" PTS"),
-        React.createElement("button",{className:"mbtn",style:{padding:"4px 12px"},onClick:()=>setScreen("hq")},"← BACK")
+        React.createElement("button",{className:"mbtn red",style:{padding:"4px 12px"},onClick:resetGame},"↺ RESET GAME"),
+        React.createElement("button",{className:"mbtn",style:{padding:"4px 12px"},onClick:()=>{setShopMsg("");setScreen("hq");}},"← BACK")
       )
     ),
     React.createElement("div",{className:"full-panel-body"},
+      shopMsg&&React.createElement("div",{style:{fontSize:12,color:"var(--green)",marginBottom:10}},shopMsg),
       React.createElement("div",{style:{fontSize:12,color:"var(--text3)",marginBottom:12}},`Purchase locked heroes for ${SHOP_PRICE} points each. Purchased heroes are unlocked in all future games.`),
       (()=>{
         const adHeroes=getRecruitableHeroes().filter(h=>!hotUnlocked.includes(h.title));
@@ -2819,7 +2849,7 @@ function App(){
             ),
             React.createElement("div",{className:"pr-content"},
               React.createElement("div",{className:"pr-speaker-name"},speaker.name.toUpperCase()),
-              React.createElement("div",{className:"pr-commentary"},dlg.text),
+              React.createElement(AutoFitText,{className:"pr-commentary",text:dlg.text}),
               React.createElement("div",{className:"pr-controls"},
                 dlg.showBtn?React.createElement("button",{className:"pr-option-btn",onClick:tutorialContinue},dlg.finalBtn?"◈ FINISH TUTORIAL":"CONTINUE ▶"):
                   React.createElement("div",{className:"pr-timer-note"},"◈ Waiting on you, Director...")
