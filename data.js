@@ -34,9 +34,19 @@ function loadAgeMode(){try{const v=localStorage.getItem("wspa_age_mode");return(
 function saveAgeMode(v){try{localStorage.setItem("wspa_age_mode",v);}catch(e){}}
 function loadHighScores(){try{return JSON.parse(localStorage.getItem("wspa_highscores")||"[]");}catch(e){return[];}}
 function saveHighScores(a){try{localStorage.setItem("wspa_highscores",JSON.stringify(a));}catch(e){}}
-function recordHighScore(name,points){
+// Wipes all saved progress (bank, shop/codex/Heroes-of-Tomorrow unlocks, Silphana arc, ad progress,
+// leaderboard, achievements, endings). Team name and era dial are preferences, so they are kept.
+function resetAllProgress(){
+  ["wspa_bank","wspa_owned","wspa_codex","wspa_hot_unlocked","wspa_achievements","wspa_endings",
+   "wspa_aeros_sent","wspa_silphana_prospect_ready","wspa_ad_progress","wspa_ad_pending","wspa_highscores"
+  ].forEach(k=>{try{localStorage.removeItem(k);}catch(e){}});
+}
+// prev (optional) = the entry this same run saved earlier; it is replaced instead of duplicated.
+function recordHighScore(name,points,prev){
   const list=loadHighScores();
-  list.push({name:(name||"DIRECTOR").toUpperCase().slice(0,14),points:Math.max(0,Math.floor(points||0))});
+  if(prev){const i=list.findIndex(r=>r.name===prev.name&&r.points===prev.points);if(i>=0)list.splice(i,1);}
+  const entry={name:(name||"DIRECTOR").toUpperCase().slice(0,14),points:Math.max(0,Math.floor(points||0))};
+  list.push(entry);
   list.sort((a,b)=>b.points-a.points);
   const top10=list.slice(0,10);
   saveHighScores(top10);
