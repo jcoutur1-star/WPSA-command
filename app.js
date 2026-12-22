@@ -168,6 +168,7 @@ function App(){
   const [ownedShop,setOwnedShop]=useState(loadOwned);
   const [codexUnlocked,setCodexUnlocked]=useState(loadCodex);
   const [hotUnlocked,setHotUnlocked]=useState(loadHotUnlocked);
+  const [redeemedProspectReady,setRedeemedProspectReady]=useState(loadRedeemedProspectReady);
   const [team,setTeam]=useState(loadTeam);
   const [achievements,setAchievements]=useState(loadAchievements);
   const [endings,setEndings]=useState(loadEndings);
@@ -202,6 +203,7 @@ function App(){
   const suicideMissionCount=useRef(0);
   const [suicideDisplayCount,setSuicideDisplayCount]=useState(0);
   const cassonikWarnedRef=useRef(false);
+  const veteranPrSeenRef=useRef(new Set());
   const affectedHeroTitles=useRef([]); // titles of heroes who died or went rogue on suicide missions
 
   // ─── TUTORIAL STATE ───────────────────────────────────────────────────────
@@ -302,6 +304,7 @@ function App(){
   function saveAndUpdateOwned(a){setOwnedShop(a);saveOwned(a);}
   function saveAndUpdateCodex(a){setCodexUnlocked(a);saveCodex(a);}
   function saveAndUpdateHotUnlocked(a){setHotUnlocked(a);saveHotUnlocked(a);}
+  function saveAndUpdateRedeemedProspectReady(a){setRedeemedProspectReady(a);saveRedeemedProspectReady(a);}
   function forwardAerosToGeorge(){
     if(aerosSent)return;
     setAerosSent(true);saveAerosSent(true);
@@ -334,7 +337,7 @@ function App(){
   function resetGame(){
     if(!confirm("Reset Game?\n\nThis permanently sets your bank to 0 and clears all wins, high scores, achievements, endings, codex unlocks, shop purchases, Heroes of Tomorrow recruits, and the Silphana story progress. All heroes and villains return to their original locked state.\n\nThis cannot be undone."))return;
     resetAllProgress();
-    setBank(0);setOwnedShop([]);setCodexUnlocked([]);setHotUnlocked([]);
+    setBank(0);setOwnedShop([]);setCodexUnlocked([]);setHotUnlocked([]);saveAndUpdateRedeemedProspectReady([]);
     setAchievements([]);achievementsRef.current=[];
     setEndings([]);endingsRef.current=[];
     setAerosSent(false);setSilphanaProspectReady(false);setSilphanaStep(0);setHotPickedHero(null);
@@ -349,7 +352,7 @@ function App(){
       round:genCovopsRound(),
       meterPos:7, // Low 4
       points:0,
-      hintUsedThisRound:false,
+      hintUsesThisRound:0,
       roundSecondsLeft:COVOPS_ROUND_SECONDS,
       gameStatus:"active",
       nicholsBanner:null
@@ -385,21 +388,22 @@ function App(){
     if(gameStatus==="won")saveAndUpdateBank(bank+newPoints);
     const nextRound=gameStatus==="active"?genCovopsRound():cur.round;
     setCovOps(prev=>({...prev,round:nextRound,meterPos:newPos,points:newPoints,gameStatus,
-      hintUsedThisRound:false,roundSecondsLeft:COVOPS_ROUND_SECONDS,nicholsBanner:banner}));
+      hintUsesThisRound:0,roundSecondsLeft:COVOPS_ROUND_SECONDS,nicholsBanner:banner}));
     setCovOpsMsg(msg);
     setCovOpsNameInput("");setCovOpsLocInput("");setCovOpsPriorityInput("");
   }
 
   function covopsUseHint(kind){
     const cur=covOpsRef.current;if(!cur||cur.gameStatus!=="active")return;
-    if(cur.hintUsedThisRound){setCovOpsMsg("Only one hint per report.");return;}
+    const hintLimit=hotUnlockedRef.current.includes("Swirrlous")?2:1;
+    if((cur.hintUsesThisRound||0)>=hintLimit){setCovOpsMsg("No more clues are available for this report.");return;}
     if(cur.points<COVOPS_HINT_COST){setCovOpsMsg("Not enough points for a hint.");return;}
     setCovOps(prev=>{
       const round={...prev.round};
       if(kind==="name")round.name=covopsHintRevealLetters(round.name);
       else if(kind==="location")round.location=covopsHintRevealLocationHalf(round.location);
       else if(kind==="priority")round.priority=covopsHintSimplifyPriority(round.priority);
-      return{...prev,round,points:prev.points-COVOPS_HINT_COST,hintUsedThisRound:true};
+      return{...prev,round,points:prev.points-COVOPS_HINT_COST,hintUsesThisRound:(prev.hintUsesThisRound||0)+1};
     });
     setCovOpsMsg("Cassonik helps out.");
   }
@@ -770,6 +774,10 @@ function App(){
           romanceStatus:"Dating Deputy Director George Nichols",romanceLocked:true});
       }
     }
+    if(era==="modern")VILLAIN_DEFS.filter(v=>hotUnlocked.includes(v.title)&&v.title!=="Silphana"&&v.title!=="Maniac").forEach(v=>{
+      const{maxHP}=effStats({...v,status:"ready"},{},{});
+      if(!base.some(h=>h.title===v.title))base.push({...v,currentHP:maxHP,status:"ready",regenTimer:0,xp:0,levelUpFlash:false,speechBubble:null,redeemed:true,gameLocked:false});
+    });
     return base;
   }
 
@@ -781,11 +789,12 @@ function App(){
     runIdRef.current++;lastRecordedRef.current=null;lastHeadlineTick.current=0;tickerQueue.current=[];
     const ih=buildInitHeroes(undefined,true);
     setHeroes(ih);
+    veteranPrSeenRef.current=new Set();
     // One-run ad unlocks are consumed once a Modern run actually starts.
     if(ageMode==="modern"&&adPending.length){setAdPending([]);saveAdPending([]);}
     const ownedVillainTitles=SHOP_VILLAIN_TITLES.filter(t=>ownedShop.includes("v_"+t));
     const silphanaDone=ageMode==="modern"&&hotUnlocked.includes("Silphana");
-    const baseVillains=eraVillainPool().filter(v=>(!v.shopVillain||ownedVillainTitles.includes(v.title))&&!(v.title==="Silphana"&&silphanaDone));
+    const baseVillains=eraVillainPool().filter(v=>(!v.shopVillain||ownedVillainTitles.includes(v.title))&&!(v.title==="Silphana"&&silphanaDone)&&!redeemedProspectReady.includes(v.title)&&!hotUnlocked.includes(v.title));
     setVillains(baseVillains.map(v=>({...v,defeated:false,redeemed:false})));
     const shuffled=shuffle(eraThreatPool());
     setThreats(shuffled.slice(0,4).map(t=>({...t,timer:t.maxTimer})));
@@ -1191,6 +1200,8 @@ function App(){
             setPrEvent({type:"johnsave",speaker:item.speaker,text:item.text,firedAt:t});
           } else if(item.kind==="suicide"){
             setPrEvent({type:"suicide",speaker:"cassonik",text:item.text,firedAt:t});
+          } else if(item.kind==="veteran_pr"){
+            setPrEvent({type:"veteran_pr",speaker:item.speaker,character:item.character,text:item.text,portrait:item.portrait,firedAt:t});
           } else if(item.kind==="george_prospect"){
             setPrEvent({type:"george_prospect",speaker:"nichols",
               text:"When you have time, check out our new prospect back at HQ!",firedAt:t});
@@ -1329,7 +1340,7 @@ function App(){
     const myRun=runIdRef.current;
     setTimeout(async()=>{
       if(runIdRef.current!==myRun)return;
-      let outcome=rollMission(assigned,threat,romRef.current,disRef.current);
+      let outcome=rollMission(assigned,threat,romRef.current,disRef.current,heroFavRef.current);
       // ── Dr. Destruction special: if this IS Dr. Destruction's threat and outcome is failure,
       // he stopped himself — award a success instead ──
       const drDestructionVillain=threat.villainId===114||threat.name==="Dr. Destruction";
@@ -1348,6 +1359,13 @@ function App(){
         narration=`${heroList} deployed to ${loc} to confront ${tname} and ${outStr}.${vNote}${rel}`;
       }catch(e){narration=`${assigned[0].title} engaged ${threat.name} at ${threat.loc}. Outcome: ${outcome}.`;}
       const damages={};let anyKIA=false;let turnedVillain=null;let redeemedVillains=[];const levelUps=[];let newRomMsg=null;let newDisMsg=null;let unlockMsg=null;let suicideNoted=false;
+      // Each disdaining hero independently has a 50% chance to hurt the other.
+      const disdainDamageById={};
+      for(let i=0;i<assigned.length;i++)for(let j=i+1;j<assigned.length;j++){
+        const a=assigned[i],b=assigned[j];
+        if((disRef.current[a.id]||[]).includes(b.id)&&Math.random()<0.5)disdainDamageById[b.id]=(disdainDamageById[b.id]||0)+5+Math.floor(Math.random()*26);
+        if((disRef.current[b.id]||[]).includes(a.id)&&Math.random()<0.5)disdainDamageById[a.id]=(disdainDamageById[a.id]||0)+5+Math.floor(Math.random()*26);
+      }
       const newRom={...romRef.current};const newDis={...disRef.current};
 
       // ── Blink: 1/5 chance to halve damage to all OTHER teammates ──
@@ -1403,8 +1421,8 @@ function App(){
       const johnHero=assigned.find(h=>h.isJohn);
       if(johnHero&&outcome!=="failure"){
         const cands=[];
-        if(threat.villainId){const v=vRef.current.find(x=>x.id===threat.villainId);if(v&&v.redeemable&&!v.redeemed&&v.id!==102)cands.push(v);}
-        if(threat.isTeamUp&&threat.villainId2){const v2=vRef.current.find(x=>x.id===threat.villainId2);if(v2&&v2.redeemable&&!v2.redeemed&&v2.id!==102)cands.push(v2);}
+        if(threat.villainId){const v=vRef.current.find(x=>x.id===threat.villainId);if(v&&v.redeemable&&!v.redeemed&&v.id!==102&&v.id!==103)cands.push(v);}
+        if(threat.isTeamUp&&threat.villainId2){const v2=vRef.current.find(x=>x.id===threat.villainId2);if(v2&&v2.redeemable&&!v2.redeemed&&v2.id!==102&&v2.id!==103)cands.push(v2);}
         const doRedeem=villain=>{
           redeemedVillains.push(villain);
           unlockAchievement("something_to_believe_in");
@@ -1435,7 +1453,7 @@ function App(){
 
       const pts=outcome!=="failure"?(outcome==="success"?threat.reward:Math.floor(threat.reward/2)):0;
       // XP is divided among the team when more than 5 heroes are deployed (score is unaffected)
-      const xpEach=assigned.length>5?pts/assigned.length:pts;
+      const xpEach=(assigned.length>5?pts/assigned.length:pts)+(threat.bonusExperience||0);
       // Reputation: favor tiers scale awarded score (never XP); the mission itself then moves the meters.
       const favorActive=!threat.tutorialGuaranteed&&!tutorialActiveRef.current;
       const favMult=favorActive?favorPointsMultiplier(pubFavRef.current,heroFavRef.current):1;
@@ -1448,12 +1466,31 @@ function App(){
       }
       const allSnap=hRef.current;
       let johnShouldTurn=false;
+      let favorLosses=0,redeemedVeterans=0,newRogueCount=0;const redeemedProspectsThisMission=[];
       const veteranEvents=[];
       let pendingJohnOffworld=null;
 
       setHeroes(prev=>prev.map(h=>{
-        if(!picked.includes(h.id))return h;
+        if(!picked.includes(h.id)){
+          if(!threat.bonusExperience||["kia","gameLocked","shopLocked","rogue"].includes(h.status))return h;
+          const thresh=xpToLevel(h),nXP=(h.xp||0)+threat.bonusExperience;
+          let nc=h.career,didLv=false;
+          if(nXP>=thresh&&CAREER[h.career]?.next){nc=CAREER[h.career].next;didLv=true;levelUps.push({title:h.title,to:nc});}
+          if(nc==="veteran"){
+            if(h.title==="The Crimson Knight")veteranEvents.push("ck");
+            if(h.title==="Eclipso")veteranEvents.push("eclipso");
+            if(h.title==="Corvair")veteranEvents.push("corvair");
+            if(h.title==="Skull Crusher")veteranEvents.push("skullcrusher");
+            const veteranPr=VETERAN_PR_SPEAKERS[h.title];
+            if(veteranPr&&!veteranPrSeenRef.current.has(h.title)){
+              veteranPrSeenRef.current.add(h.title);
+              veteranPr.lines.forEach(([speaker,text])=>prUrgentQueueRef.current.push({kind:"veteran_pr",character:h.title,speaker,text,portrait:speaker==="Greg"?"portraits/Greg.jpg":veteranPr.portrait}));
+            }
+          }
+          return{...h,xp:didLv?nXP-thresh:nXP,career:nc,levelUpFlash:didLv};
+        }
         let d=calcDmg(outcome,h,threat,assigned);
+        if(disdainDamageById[h.id])d={health:d.health+disdainDamageById[h.id]};
         if(threat.villainId===110&&h.title==="The Sportsman")d={health:Math.min(d.health*5,(effStats(h,romRef.current,disRef.current).maxHP))};
         // Silphana redeemed: mace deals 10× damage to villains (she becomes a hero, so the threat she faces IS the villain)
         if(h.title==="Silphana"&&h.redeemed&&threat.villainId){d={health:Math.max(0,d.health-Math.floor(d.health*9))};} // 10× applied as massive damage bonus — lower her own damage taken
@@ -1479,6 +1516,8 @@ function App(){
           // ── Regular hero on suicide mission: 50% chance goes rogue instead of KIA ──
           if(isSui&&!h.isJohn&&h.title!=="The Crimson Knight"){
             if(Math.random()<0.5){
+              favorLosses++;
+              newRogueCount++;
               // Hero goes ROGUE — count it and track the title for affiliate expansion
               turnedVillain=h;
               rogueCouncilDeaths.current=(rogueCouncilDeaths.current||0)+1;
@@ -1506,6 +1545,7 @@ function App(){
               unlockAchievement("civil_war");
               return{...h,currentHP:1,status:"rogue",rogueHero:true,_icebergBonus:false,_conductorBonus:false,speechBubble:"You sent me to die. The director has turned evil — I won't let this stand."};
             } else {
+              favorLosses++;
               // Hero dies on suicide mission — still counts
               rogueCouncilDeaths.current=(rogueCouncilDeaths.current||0)+1;
               suicideMissionCount.current=(suicideMissionCount.current||0)+1;
@@ -1524,6 +1564,8 @@ function App(){
 
           // ── Crimson Knight on suicide mission: 50% chance she goes rogue ──
           if(h.title==="The Crimson Knight"&&isSui&&Math.random()<0.5){
+            favorLosses++;
+            newRogueCount++;
             const{maxHP:ckMax}=effStats(h,romRef.current,disRef.current);
             const johnSnap=allSnap.find(j=>j.isJohn&&j.status!=="kia"&&j.status!=="gameLocked"&&j.status!=="rogue");
             const johnIsOffworld=allSnap.find(j=>j.isJohn)?.status==="offworld";
@@ -1567,6 +1609,7 @@ function App(){
           }
 
           // ── Normal CK death (not suicide or rogue roll failed) — she can simply die ──
+          favorLosses++;
           // If John is unlocked and alive, he leaves permanently — ONLY triggered by CK's death
           if(h.title==="The Crimson Knight"){
             const johnAlive=allSnap.find(j=>j.isJohn&&j.status!=="gameLocked"&&j.status!=="kia");
@@ -1591,9 +1634,24 @@ function App(){
           if(h.title==="Eclipso"&&nc==="veteran")veteranEvents.push("eclipso");
           if(h.title==="Corvair"&&nc==="veteran")veteranEvents.push("corvair");
           if(h.title==="Skull Crusher"&&nc==="veteran")veteranEvents.push("skullcrusher");
+          if(nc==="veteran"&&h.redeemed&&h.title!=="Silphana"&&h.title!=="Maniac"){
+            redeemedVeterans++;
+            redeemedProspectsThisMission.push(h.title);
+          }
+          const veteranPr=VETERAN_PR_SPEAKERS[h.title];
+          if(nc==="veteran"&&veteranPr&&!veteranPrSeenRef.current.has(h.title)){
+            veteranPrSeenRef.current.add(h.title);
+            veteranPr.lines.forEach(([speaker,text])=>prUrgentQueueRef.current.push({kind:"veteran_pr",character:h.title,speaker,text,portrait:speaker==="Greg"?"portraits/Greg.jpg":veteranPr.portrait}));
+          }
         }
         return{...h,currentHP:nHP,status:st,regenTimer:0,xp:didLv?nXP-thresh:nXP,career:nc,levelUpFlash:didLv,_icebergBonus:false,_conductorBonus:false,speechBubble:null,eclipsoLonelyPenalty:h.eclipsoLonelyPenalty&&nc!=="veteran"?true:false};
       }));
+      if(favorLosses)changeFavor(-10*favorLosses,-10*favorLosses);
+      if(redeemedVeterans)changeFavor(-5*redeemedVeterans,5*redeemedVeterans);
+      if(redeemedProspectsThisMission.length){
+        const ready=loadRedeemedProspectReady();
+        saveAndUpdateRedeemedProspectReady([...new Set([...ready,...redeemedProspectsThisMission])]);
+      }
       // Apply veteran unlock side-effects in a separate, non-nested setHeroes call
       if(veteranEvents.length>0){
         setHeroes(p2=>p2.map(x=>{
@@ -1618,6 +1676,8 @@ function App(){
       // ── ROGUE HERO COUNCIL: if 2+ heroes died/went rogue on suicide missions ──
       if(rogueCouncilDeaths.current>=2&&!rogueCouncilTriggered){
         setRogueCouncilTriggered(true);
+        const rogueCount=hRef.current.filter(h=>h.status==="rogue").length+newRogueCount;
+        if(rogueCount)changeFavor(-10*rogueCount,-10*rogueCount);
         // Base least-institutional heroes
         const BASE_COUNCIL=["The Crimson Knight","John","The Dragon of the Daimyo","Dinosia","The Gummy Bear","Captain Shamrock","Corvair"];
         // Expand by one hop of affiliates of affected heroes (those who died or went rogue)
@@ -1825,7 +1885,7 @@ function App(){
   const projectedSuccess=useMemo(()=>{
     if(!depModal||!picked.length)return 0;
     const assigned=heroes.filter(h=>picked.includes(h.id));
-    return computeMissionSuccessPercent(assigned,depModal,rom,dis);
+    return computeMissionSuccessPercent(assigned,depModal,rom,dis,heroFavor);
   },[depModal,picked,heroes,rom,dis]);
 
   // ── MENU ──
@@ -1960,10 +2020,10 @@ function App(){
             onError:e=>{e.target.style.visibility="hidden";}}),
           React.createElement("div",{className:"covops-hint-buttons"},
             React.createElement("div",{className:"covops-panel-title"},"CASSONIK'S DESK"),
-            React.createElement("button",{className:"mbtn covops-mini-btn",disabled:!c.round||c.hintUsedThisRound||(c.points||0)<COVOPS_HINT_COST,onClick:()=>covopsUseHint("name")},"REVEAL LETTERS (5)"),
-            React.createElement("button",{className:"mbtn covops-mini-btn",disabled:!c.round||c.hintUsedThisRound||(c.points||0)<COVOPS_HINT_COST,onClick:()=>covopsUseHint("location")},"UNSCRAMBLE HALF (5)"),
-            React.createElement("button",{className:"mbtn covops-mini-btn",disabled:!c.round||c.hintUsedThisRound||(c.points||0)<COVOPS_HINT_COST,onClick:()=>covopsUseHint("priority")},"SIMPLIFY MATH (5)"),
-            React.createElement("div",{className:"covops-hint-note"},c.hintUsedThisRound?"Hint used this report.":"1 hint per report, 5 pts each.")
+            React.createElement("button",{className:"mbtn covops-mini-btn",disabled:!c.round||(c.hintUsesThisRound||0)>=(hotUnlocked.includes("Swirrlous")?2:1)||(c.points||0)<COVOPS_HINT_COST,onClick:()=>covopsUseHint("name")},"REVEAL LETTERS (5)"),
+            React.createElement("button",{className:"mbtn covops-mini-btn",disabled:!c.round||(c.hintUsesThisRound||0)>=(hotUnlocked.includes("Swirrlous")?2:1)||(c.points||0)<COVOPS_HINT_COST,onClick:()=>covopsUseHint("location")},"UNSCRAMBLE HALF (5)"),
+            React.createElement("button",{className:"mbtn covops-mini-btn",disabled:!c.round||(c.hintUsesThisRound||0)>=(hotUnlocked.includes("Swirrlous")?2:1)||(c.points||0)<COVOPS_HINT_COST,onClick:()=>covopsUseHint("priority")},"SIMPLIFY MATH (5)"),
+            React.createElement("div",{className:"covops-hint-note"},`${Math.max(0,(hotUnlocked.includes("Swirrlous")?2:1)-(c.hintUsesThisRound||0))} clue(s) remaining · 5 pts each.`)
           )
         )
       ),
@@ -2293,6 +2353,7 @@ function App(){
     ];
     const silphanaShowing=silphanaProspectReady&&!hotUnlocked.includes("Silphana");
     const candidates=[...HOT_LOCK_TITLES,...getRecruitableHeroes().map(h=>h.title).filter(t=>(adProg[t]||0)>=AD_WATCHES_REQUIRED)].map(t=>ALL_HERO_DEFS.find(h=>h.title===t)).filter(Boolean);
+    redeemedProspectReady.forEach(t=>{const v=VILLAIN_DEFS.find(x=>x.title===t);if(v&&!candidates.some(x=>x.title===t))candidates.push(v);});
     const remaining=candidates.filter(h=>!hotUnlocked.includes(h.title));
     const monologues={
       "Captain Shamrock":"Hi, I'm Amos. I'm the third Captain Shamrock. I may not be as big as my mentor, but everyone gets home on my watch. I don't need to save the world to make a difference. I've got what it takes, let's do this together.",
@@ -2326,7 +2387,7 @@ function App(){
           React.createElement("div",{className:"tutorial-text"},
             allDone?"We're looking for more prospects, Director.":
             isSilphana?(curStep?curStep.text:""):
-            picked?(monologues[picked.title]||AD_UNLOCK_LINE):
+            picked?(monologues[picked.title]||HOT_PROSPECT_LINES[picked.title]||AD_UNLOCK_LINE):
             "Hey Director. These are the heroes that the analysts believe will inspire the next generation. Which do you want to chat with first?"
           ),
           isSilphana&&silphanaStep<SILPHANA_STEPS.length&&React.createElement("button",{className:"tutorial-btn",onClick:()=>setSilphanaStep(s=>s+1)},"CONTINUE ▶"),
@@ -2368,7 +2429,7 @@ function App(){
           React.createElement("div",{style:{fontSize:12,color:"var(--text3)",marginBottom:16}},"World Security & Protection Agency"),
           React.createElement("div",{style:{fontSize:11,color:"var(--text3)",letterSpacing:1,marginBottom:6,fontFamily:"var(--font-head)"}},"KNOWN ACCESS CODES"),
           React.createElement("div",{style:{display:"flex",gap:10,flexWrap:"wrap",marginBottom:20}},
-            ["KRONOS","TYPHON","MANIAC","SILPHANA","LEVIATHAN","JOHN","TCK","AEROS","LEGENDS","ALI","HOT","WSPA"].map(p=>React.createElement("div",{key:p,style:{fontSize:11,color:"var(--text2)",border:"1px solid var(--text3)",borderRadius:4,padding:"4px 10px"}},p))
+            ["KRONOS","TYPHON","MANIAC","SILPHANA","LEVIATHAN","JOHN","TCK","AEROS","LEGENDS","ALI","HOT","WSPA","1234","AJ","PASSWORD","TIME","OCEAN"].map(p=>React.createElement("div",{key:p,style:{fontSize:11,color:"var(--text2)",border:"1px solid var(--text3)",borderRadius:4,padding:"4px 10px"}},p))
           ),
           React.createElement("div",{style:{fontSize:11,color:"var(--text3)",letterSpacing:1,marginBottom:10,fontFamily:"var(--font-head)"}},"CURRENT ORGANIZATIONAL CHART"),
           React.createElement("div",{style:{display:"flex",flexDirection:"column",alignItems:"center",gap:14,marginBottom:24}},
@@ -2523,6 +2584,26 @@ function App(){
       );
     }
 
+    const specialBriefing=CONFIDENTIAL_BRIEFINGS[confUnlocked];
+    if(["chat","diary","message"].includes(specialBriefing.kind)){
+      const portraitFor=name=>{
+        const def=[...ALL_HERO_DEFS,...VILLAIN_DEFS].find(x=>x.title===name||x.realName===name);
+        return def?.portrait||({"Greg":"portraits/Greg.jpg","Destruction":"portraits/Dr._Destruction.jpg","Stinkenstein":"portraits/Dr._Stinkenstein.jpg","Cyanide":"portraits/Professor_Cyanide.jpg","Chelikere":"portraits/Chelikere.jpg","Cheli":"portraits/Chelikere.jpg","Vicountess":"portraits/The_Vicountess.jpg","Hydrotheppilies":"portraits/Hydrotheppilies.jpg","The Flip":"portraits/The_Flip.jpg","Captain Shamrock":"portraits/Captain_Shamrock.jpg"}[name]||null);
+      };
+      return React.createElement("div",{className:"full-panel",style:{background:"#000"}},
+        React.createElement("div",{className:"full-panel-header"},
+          React.createElement("div",{className:"full-panel-title"},specialBriefing.heading),
+          React.createElement("button",{className:"mbtn",style:{padding:"4px 12px"},onClick:()=>{setScreen("hq");setConfUnlocked(null);setConfPassInput("");}},"← EXIT")),
+        React.createElement("div",{className:"full-panel-body"},
+          specialBriefing.portrait&&React.createElement("img",{src:specialBriefing.portrait,alt:specialBriefing.heading,style:{display:"block",width:150,maxHeight:180,objectFit:"cover",margin:"0 auto 16px",borderRadius:4}}),
+          specialBriefing.text&&React.createElement("div",{style:{whiteSpace:"pre-line",fontSize:14,lineHeight:1.8,color:"var(--red)"}},specialBriefing.text),
+          (specialBriefing.entries||[]).map(([speaker,text],i)=>React.createElement("div",{key:i,style:{display:"flex",gap:10,alignItems:"flex-start",padding:"9px 0",borderBottom:"1px solid rgba(255,255,255,.08)"}},
+            specialBriefing.kind==="chat"&&portraitFor(speaker)&&React.createElement("img",{src:portraitFor(speaker),alt:speaker,style:{width:42,height:42,objectFit:"cover",borderRadius:"50%",border:"1px solid var(--text3)"},onError:e=>{e.target.style.display="none";}}),
+            React.createElement("div",{style:{fontSize:13,lineHeight:1.7,color:"var(--text2)",flex:1}},
+              specialBriefing.kind==="diary"&&React.createElement("span",{style:{color:"var(--gold)",fontFamily:"var(--font-head)",marginRight:8}},speaker),
+              specialBriefing.kind==="chat"&&React.createElement("b",{style:{color:"var(--gold)",marginRight:7}},speaker+":"),text))))
+      );
+    }
     // ── KRONOS / TYPHON / MANIAC: shared briefing layout ──
     // ── LETTER-STYLE BRIEFINGS (ALI / HOT): plain text, no roster list ──
     if(CONFIDENTIAL_BRIEFINGS[confUnlocked].isLetter){
