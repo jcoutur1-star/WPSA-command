@@ -26,9 +26,23 @@ function careerMult(hero){
   return 1;
 }
 
+// Personal power bonuses do not increase HP.
+function personalPowerMultiplier(hero){
+  if(hero.title==="Tremor"&&hero.career==="veteran")return 1.03;
+  if(hero.title==="Kinetica"&&hero.redeemed)return 1.03;
+  return 1;
+}
+// Mission-only power bonuses. Apply flat increases after personal multipliers.
+function missionAbilityPower(hero,team,power){
+  if(hero.title==="Chelikere"&&team.length===1)power*=1.05;
+  if(hero.cls==="tank"&&team.some(h=>h.title==="Special Operations Strike Team G"&&h.id!==hero.id))power+=0.05;
+  if(hero.cls==="cannon"&&team.some(h=>h.title==="Asmodeus"&&h.id!==hero.id))power+=0.02;
+  return power;
+}
+
 function effStats(hero,rom,dis){
   const m=careerMult(hero);
-  let power=hero.basePower*m;
+  let power=hero.basePower*m*personalPowerMultiplier(hero);
   if(hero._corvairBuff)power+=0.5;
   if(hero._ironsideAura)power+=0.3;
   let maxHP=Math.round(hero.baseHP*m)+(hero.mechaBonus||0);
@@ -84,7 +98,7 @@ function decoratedPowers(heroes,rom,dis,threat){
     // Magnetic spiritual vortex: heavy armor can't get a grip on it — Tanks contribute nothing to success rate.
     if(threat&&threat.vortexEffect&&h.cls==="tank")return 0;
     const decorated={...h,_ironsideAura:ironsidePresent&&h.title!=="Ironside"};
-    let power=effStats(decorated,rom,dis).power;
+    let power=missionAbilityPower(h,heroes,effStats(decorated,rom,dis).power);
     if(h.eclipsoLonelyPenalty&&eclipsoAlone)power*=0.7;
     return power;
   }).sort((a,b)=>b-a);
@@ -137,6 +151,9 @@ function heroSpecialsAdjustment(heroes,threat,rom,dis){
   if(threat.isOcean&&heroes.some(h=>h.title==="Hydrothylre"))adj+=34;
   if(threat.isOcean&&heroes.some(h=>h.title==="Hydrotheppilies"))adj+=34;
   if(heroes.some(h=>h.title==="Captain Shamrock"))adj+=10;
+  // Flat percentage-point bonuses, applied before the final 0–100% clamp.
+  if(heroes.some(h=>h.title==="Big Mack"))adj+=10;
+  if(heroes.some(h=>h.title==="Scarlett"))adj+=10;
   // Seraph — Celestial Aura: +5% Mission Success
   if(heroes.some(h=>h.title==="Seraph"))adj+=5;
   if(threat.type==="kaiju")adj+=0.8;
@@ -183,7 +200,7 @@ function rollMission(heroes,threat,rom,dis,heroFavor=50){
     // Build Resistance Score (R)
     let R=rogueMembers.reduce((sum,r)=>{
       const m=careerMult(r);
-      let p=r.basePower*m;
+      let p=missionAbilityPower(r,rogueMembers,r.basePower*m*personalPowerMultiplier(r));
       // Conviction bonus: rogue member whose affiliate is also rogue
       if((r.affiliates||[]).some(aff=>affected.includes(aff)))p*=1.15;
       return sum+p;
@@ -196,7 +213,7 @@ function rollMission(heroes,threat,rom,dis,heroFavor=50){
     // Build Suppression Score (S)
     const S=heroes.reduce((sum,h)=>{
       const m=careerMult(h);
-      let p=h.basePower*m;
+      let p=missionAbilityPower(h,heroes,h.basePower*m*personalPowerMultiplier(h));
       // Relationship penalty: deployed hero has a rogue member in their affiliates
       if((h.affiliates||[]).some(aff=>affected.includes(aff)))p*=0.75;
       return sum+p;
@@ -403,7 +420,7 @@ function computeMissionSuccessPercent(heroes,threat,rom,dis,heroFavor=50){
     const affected=rogueMembers.map(r=>r.title);
     let R=rogueMembers.reduce((sum,r)=>{
       const m=careerMult(r);
-      let p=r.basePower*m;
+      let p=missionAbilityPower(r,rogueMembers,r.basePower*m*personalPowerMultiplier(r));
       if((r.affiliates||[]).some(aff=>affected.includes(aff)))p*=1.15;
       return sum+p;
     },0);
@@ -412,7 +429,7 @@ function computeMissionSuccessPercent(heroes,threat,rom,dis,heroFavor=50){
     if(johnInRogue)return 1; // flat 1% success roll, no partial outcome
     const S=heroes.reduce((sum,h)=>{
       const m=careerMult(h);
-      let p=h.basePower*m;
+      let p=missionAbilityPower(h,heroes,h.basePower*m*personalPowerMultiplier(h));
       if((h.affiliates||[]).some(aff=>affected.includes(aff)))p*=0.75;
       return sum+p;
     },0);
