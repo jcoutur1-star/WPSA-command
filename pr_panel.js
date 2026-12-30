@@ -132,3 +132,19 @@ function PrPanel(p){
     )
   );
 }
+
+// Adapt the tutorial waiting message to its available width.
+function WaitingDirectorNote(){
+  const ref=React.useRef(null);
+  const [width,setWidth]=React.useState(220);
+  React.useLayoutEffect(()=>{
+    const el=ref.current;if(!el)return;
+    const update=()=>setWidth(el.getBoundingClientRect().width);
+    update();
+    const observer=typeof ResizeObserver!=="undefined"?new ResizeObserver(update):null;
+    if(observer)observer.observe(el);
+    window.addEventListener("resize",update);
+    return()=>{if(observer)observer.disconnect();window.removeEventListener("resize",update);};
+  },[]);
+  return React.createElement("div",{ref,className:"pr-timer-note",style:{minWidth:0}},width>=170?"◈ Waiting on you, Director...":width>=100?"◈ Waiting, Director...":"◈ Waiting...");
+}
